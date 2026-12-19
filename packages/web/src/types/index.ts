@@ -6,6 +6,7 @@ export type Permission =
   | "dashboard"
   | "mpo"
   | "clients"
+  | "crm"
   | "finance"
   | "budgets"
   | "revenue-target"

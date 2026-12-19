@@ -5,6 +5,10 @@ import { useSupabaseTable } from "@/hooks/useSupabaseTable"
 import { AuthScreen } from "@/components/auth/AuthScreen"
 import { SetPasswordScreen } from "@/components/auth/SetPasswordScreen"
 import { supabase } from "@/lib/supabase"
+import { Modal, FF, RoleGuard, SBadge } from "@/components/ui"
+import { CRMPage } from "@/components/crm/CRMPage"
+import { CrmDashboardCard, PipelineOutlook, CrmFollowUps, dueFollowUps } from "@/components/crm/Widgets"
+import { toActivity } from "@/components/crm/types"
 
 /* ═══ HELPERS ═══ */
 // App-wide decimal places for money display, kept in sync with settings.decimalPlaces
@@ -63,8 +67,6 @@ const fmtCcy = (amount, fromCcy="NGN", toCcy="NGN") => {
 };
 
 /* ═══ SHARED COMPONENTS ═══ */
-const BMAP={active:"badge-green",pending:"badge-amber",completed:"badge-blue",delayed:"badge-red",overdue:"badge-red",paid:"badge-green",partial:"badge-amber","on-track":"badge-green"};
-function SBadge({s}){return <span className={`badge ${BMAP[s]||"badge-gray"}`}>{s}</span>;}
 function WFBadge({s}){return <span className={`badge ${WF_COLORS[s]||"badge-gray"}`}>{WF_LABELS[s]||s}</span>;}
 const MPO_STATUS_OPTIONS=["pending","active","completed"];
 const MPO_STATUS_COLOR={pending:"#854F0B",active:"#3B6D11",completed:"#185FA5"};
@@ -110,22 +112,6 @@ function useToast(){
 }
 function Toasts({ts}){return <div className="toast-wrap" aria-live="polite">{ts.map(t=><div key={t.id} className={`toast toast-${t.type} ${t.v?"show":""}`}>{t.msg}</div>)}</div>;}
 
-function Modal({title,onClose,children,wide}){
-  useEffect(()=>{const h=e=>e.key==="Escape"&&onClose();document.addEventListener("keydown",h);return()=>document.removeEventListener("keydown",h);},[onClose]);
-  return(
-    <div className="modal-bg" role="dialog" aria-modal="true" onClick={e=>e.target===e.currentTarget&&onClose()}>
-      <div className="modal" style={wide?{maxWidth:680}:{}}>
-        <div className="modal-header"><span className="modal-title">{title}</span><button className="close-btn" onClick={onClose}>✕</button></div>
-        {children}
-      </div>
-    </div>
-  );
-}
-function FF({id,label,error,err,required,children,style}){const msg=error||err;return <div className="form-row" style={style}><label className="form-label" htmlFor={id}>{label}{required&&<span style={{color:"#e53e3e",marginLeft:2,fontWeight:700}}>*</span>}</label>{children}{msg&&<div className="form-error">{msg}</div>}</div>;}
-function RoleGuard({user,require,children}){
-  if(!user.permissions.includes(require)) return <div className="role-lock">🔒 Your role ({user.role}) does not have access to this section.</div>;
-  return children;
-}
 function Toggle({on,onToggle,label}){
   return(
     <div style={{display:"flex",alignItems:"center",gap:10}}>
@@ -767,7 +753,7 @@ const DEFAULT_SETTINGS={
 };
 
 /* ═══ DASHBOARD ═══ */
-const Dashboard = React.memo(function Dashboard({mpos,ros,clients,receivables,payables,setPage,settings,toast,onOnboard,budgets,payables2}){
+const Dashboard = React.memo(function Dashboard({mpos,ros,clients,receivables,payables,setPage,settings,toast,onOnboard,budgets,payables2,crmPanel}){
   const lR=receivables.map(r=>({...r,status:computeStatus(r)}));
   const lP=payables.map(p=>({...p,status:computeStatus(p)}));
   const dCcy=settings.defaultCurrency||"NGN";
@@ -854,6 +840,7 @@ const Dashboard = React.memo(function Dashboard({mpos,ros,clients,receivables,pa
         <SC label={`${curYear} RO Value`}       value={fmtK(yearRoVal,sym)}   sub={`Jan – Dec ${curYear}`} accent="#185FA5"/>
         <SC label={`${monthName} RO Value`}     value={fmtK(monthRoVal,sym)}  sub={`${monthKey}`} accent="#534AB7"/>
       </div>
+      {crmPanel}
       <div className="grid2">
         <div className="card"><div className="card-header"><span className="card-title">RO Status</span></div><DonutChart data={donutData} size={148}/></div>
         <div className="card"><div className="card-header"><span className="card-title">Monthly RO Value Trend</span></div><AreaChart data={monthly} height={148} color="#534AB7"/></div>
@@ -1294,6 +1281,13 @@ const MPOPage = React.memo(function MPOPage({mpos,setMpos,ros,setRos,clients,toa
         if(focusItem.action==="edit"&&canEdit){setEditRoId(ro.id);setShowRoForm(true);}
         else setSelRo(ro);
       }
+      consumed=true;
+    }
+    if(focusItem.type==="new-mpo"){
+      // Opened from a won CRM deal: start a new MPO prefilled with the deal's details.
+      setDocType("mpo");
+      if(canEdit){currentMpoDraftId.current=null;setMpoDraftSavedAt(null);setForm({...EMPO,currency:dCcy,...(focusItem.prefill||{})});setEid(null);setErrs({});setShowF(true);}
+      else toast("Your role cannot create MPOs","error");
       consumed=true;
     }
     if(focusItem.type==="mpo"){
@@ -1873,7 +1867,7 @@ function AgencyForm({initial,onSave,onClose}){
 
 /* ═══ CLIENTS ═══ */
 const ECLI={name:"",type:"Client",industry:"",contact:"",email:""};
-const ClientsPage = React.memo(function ClientsPage({clients,setClients,toast,user,addAudit,onOnboard}){
+const ClientsPage = React.memo(function ClientsPage({clients,setClients,toast,user,addAudit,onOnboard,onOpenProfile}){
   const [tab,setTab]=useState("all");const [search,setSearch]=useState("");
   const [showF,setShowF]=useState(false);const [eid,setEid]=useState(null);
   const [form,setForm]=useState(ECLI);const [errs,setErrs]=useState({});
@@ -1973,6 +1967,7 @@ const ClientsPage = React.memo(function ClientsPage({clients,setClients,toast,us
             </div>
             {canEdit&&(
               <div style={{display:"flex",gap:8,paddingTop:8,borderTop:"1px solid var(--border-c)"}}>
+                {onOpenProfile&&<button className="btn btn-sm" onClick={()=>{onOpenProfile(viewAgency.id);setViewAgency(null);}}>👥 CRM Profile</button>}
                 <button className="btn btn-sm btn-edit" onClick={()=>{setEditAgencyId(viewAgency.id);setShowAgencyForm(true);setViewAgency(null);}}>✎ Edit Agency</button>
                 <button className="btn btn-sm btn-ghost" style={{color:"#A32D2D"}} onClick={()=>{delAgency(viewAgency.id);setViewAgency(null);}}>Delete</button>
               </div>
@@ -2058,7 +2053,7 @@ const ClientsPage = React.memo(function ClientsPage({clients,setClients,toast,us
                   <td>{r.contact||r.contactPerson||"—"}</td>
                   <td style={{color:"var(--text2)",fontSize:12}}><a href={`mailto:${r.email}`} style={{color:"inherit"}}>{r.email}</a></td>
                   <td><SBadge s={r.status}/></td>
-                  <td><div className="action-row">{canEdit&&<><button className="btn btn-sm btn-edit" title="Edit partner" aria-label={`Edit ${r.name}`} onClick={()=>openEdit(r)}>✎ Edit</button><button className="btn btn-sm btn-ghost" style={{color:"#A32D2D"}} onClick={()=>del(r.id)}>✕</button></>}</div></td>
+                  <td><div className="action-row">{onOpenProfile&&<button className="btn btn-sm" title="Open CRM profile" aria-label={`Open CRM profile for ${r.name}`} onClick={()=>onOpenProfile(r.id)}>👥 Profile</button>}{canEdit&&<><button className="btn btn-sm btn-edit" title="Edit partner" aria-label={`Edit ${r.name}`} onClick={()=>openEdit(r)}>✎ Edit</button><button className="btn btn-sm btn-ghost" style={{color:"#A32D2D"}} onClick={()=>del(r.id)}>✕</button></>}</div></td>
                 </tr>
               ))}</tbody>
             </table></div>
@@ -3601,7 +3596,7 @@ const FinancePage = React.memo(function FinancePage({receivables,setReceivables,
 });
 
 /* ═══ REVENUE TARGET PAGE ═══ */
-const RevenueTargetPage = React.memo(function RevenueTargetPage({mpos,ros=[],settings,setSettings,user,revTargetsData=[],onSaveTarget,onDeleteTarget}:{mpos:any[],ros?:any[],settings:any,setSettings:any,user:any,revTargetsData:any[],onSaveTarget:(adv:string,amt:number,yr:number)=>Promise<void>,onDeleteTarget:(adv:string,yr:number)=>Promise<void>}){
+const RevenueTargetPage = React.memo(function RevenueTargetPage({mpos,ros=[],settings,setSettings,user,revTargetsData=[],onSaveTarget,onDeleteTarget,renderPipeline}:{renderPipeline?:(a:{year:number,target:number,booked:number,fm:(v:number)=>string})=>any,mpos:any[],ros?:any[],settings:any,setSettings:any,user:any,revTargetsData:any[],onSaveTarget:(adv:string,amt:number,yr:number)=>Promise<void>,onDeleteTarget:(adv:string,yr:number)=>Promise<void>}){
   const canEdit=user?.role==="admin"||user?.role==="manager";
   const now=new Date();
   const todayLocal=`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}-${String(now.getDate()).padStart(2,"0")}`;
@@ -4023,6 +4018,8 @@ const RevenueTargetPage = React.memo(function RevenueTargetPage({mpos,ros=[],set
         {metricRow(`EOQ Q1 Jan–Mar ${revYear} — Achieved`,<><strong>{fm(q1Booked)}</strong>{pctBadge(q1Pct)}</>)}
         {metricRow("  - EOQ Q1 Gap",gapSpan(q1Gap))}
       </div>
+
+      {renderPipeline?.({year:revYear,target:totalTarget,booked:totalBooked,fm})}
 
       {/* Advertiser breakdown table */}
       <div className="card" style={{padding:0,overflow:"auto"}}>
@@ -5338,8 +5335,8 @@ const ReportsPage = React.memo(function ReportsPage({mpos,receivables,payables,r
 });
 
 /* ═══ REMINDERS ═══ */
-const RemindersPage = React.memo(function RemindersPage({receivables,payables,mpos,user,toast}){return <RoleGuard user={user} require="reminders"><RemContent receivables={receivables} payables={payables} mpos={mpos} toast={toast}/></RoleGuard>;});
-function RemContent({receivables,payables,mpos,toast}){
+const RemindersPage = React.memo(function RemindersPage({receivables,payables,mpos,user,toast,crmPanel,crmCount=0}){return <RoleGuard user={user} require="reminders"><RemContent receivables={receivables} payables={payables} mpos={mpos} toast={toast} crmPanel={crmPanel} crmCount={crmCount}/></RoleGuard>;});
+function RemContent({receivables,payables,mpos,toast,crmPanel,crmCount=0}){
   const [sent,setSent]=useState({});
   const lR=receivables.map(r=>({...r,status:computeStatus(r)}));
   const lP=payables.map(p=>({...p,status:computeStatus(p)}));
@@ -5352,7 +5349,8 @@ function RemContent({receivables,payables,mpos,toast}){
         <div><div style={{fontWeight:500,marginBottom:2}}>Reminder Centre</div><div style={{fontSize:12,color:"var(--text3)"}}>{reminders.filter(r=>!sent[r.key]).length} pending</div></div>
         <div style={{display:"flex",gap:8}}><button className="btn" onClick={()=>setSent({})}>Clear log</button><button className="btn btn-primary" onClick={sendAll}>Send all pending</button></div>
       </div>
-      {reminders.length===0&&<div className="card" style={{textAlign:"center",padding:48,color:"var(--text3)"}}><div style={{fontSize:32,marginBottom:12}}>🎉</div><div style={{fontWeight:500}}>No reminders needed</div></div>}
+      {crmPanel}
+      {reminders.length===0&&crmCount===0&&<div className="card" style={{textAlign:"center",padding:48,color:"var(--text3)"}}><div style={{fontSize:32,marginBottom:12}}>🎉</div><div style={{fontWeight:500}}>No reminders needed</div></div>}
       {["overdue","upcoming"].map(urg=>{const items=reminders.filter(r=>r.urgency===urg);if(!items.length)return null;return(
         <div key={urg} className="card"><div className="card-header"><span className="card-title" style={{color:urg==="overdue"?"#A32D2D":"#854F0B"}}>{urg==="overdue"?"🔴 Overdue":"🟡 Due Soon"}</span></div>
           {items.map(r=><div key={r.key} style={{display:"flex",alignItems:"flex-start",gap:10,padding:"12px 0",borderBottom:"var(--border)",opacity:sent[r.key]?.5:1}}>
@@ -5394,9 +5392,9 @@ function AuditContent({auditLog}){
 
 /* ═══ USERS ═══ */
 const ROLE_PERMISSIONS={
-  admin:   ["dashboard","mpo","clients","finance","budgets","revenue-target","reports","calendar","reminders","users","audit","invoice-wf","settings","dataviz","feed","production","portal"],
-  manager: ["dashboard","mpo","clients","finance","budgets","revenue-target","reports","calendar","reminders","audit","invoice-wf","feed"],
-  viewer:  ["dashboard","mpo","clients","revenue-target","calendar","feed"],
+  admin:   ["dashboard","mpo","clients","crm","finance","budgets","revenue-target","reports","calendar","reminders","users","audit","invoice-wf","settings","dataviz","feed","production","portal"],
+  manager: ["dashboard","mpo","clients","crm","finance","budgets","revenue-target","reports","calendar","reminders","audit","invoice-wf","feed"],
+  viewer:  ["dashboard","mpo","clients","crm","revenue-target","calendar","feed"],
   client:  ["dashboard","revenue-target"],
 };
 
@@ -6177,6 +6175,7 @@ const NAV=[
   {id:"dashboard",      label:"Dashboard",      icon:"⬛", color:"#534AB7", section:"overview"},
   {id:"mpo",            label:"Scheduling",     icon:"📋", color:"#D85A30", section:"operations"},
   {id:"clients",        label:"Partners",       icon:"🤝", color:"#3B6D11", section:"operations"},
+  {id:"crm",            label:"CRM",            icon:"👥", color:"#0E7C7B", section:"operations"},
   {id:"calendar",       label:"Calendar",       icon:"🗓️", color:"#185FA5", section:"operations"},
   {id:"finance",        label:"Finance",        icon:"💰", color:"#854F0B", section:"finance"},
   {id:"budgets",        label:"Budgets",        icon:"📊", color:"#3B6D11", section:"finance"},
@@ -6186,7 +6185,7 @@ const NAV=[
   {id:"settings",       label:"Settings",       icon:"⚙️", color:"#666",    section:"tools"},
 ];
 const SECTIONS={overview:"Overview",operations:"Operations",finance:"Finance",tools:"Tools"};
-const PTITLES={dashboard:"Dashboard",mpo:"Media Scheduling",clients:"Clients & Vendors",calendar:"Campaign Calendar",finance:"Finance",budgets:"Budget Management","revenue-target":"Revenue Target",reports:"Reports",reminders:"Reminders",settings:"Settings",};
+const PTITLES={dashboard:"Dashboard",mpo:"Media Scheduling",clients:"Clients & Vendors",crm:"CRM",calendar:"Campaign Calendar",finance:"Finance",budgets:"Budget Management","revenue-target":"Revenue Target",reports:"Reports",reminders:"Reminders",settings:"Settings",};
 const MOBILE_NAV=[{id:"dashboard",label:"Home",icon:"■"},{id:"mpo",label:"MPOs",icon:"◈"},{id:"budgets",label:"Budgets",icon:"◐"},{id:"finance",label:"Finance",icon:"◎"},{id:"settings",label:"Settings",icon:"⚙"}];
 
 // ── Column transform helpers ─────────────────────────────────────────────────
@@ -6392,6 +6391,11 @@ function App(){
   const notifTable      = useSupabaseTable("notifications",   workspaceId);
   const rosTable        = useSupabaseTable("ros",             workspaceId);
   const revTargetsTable = useSupabaseTable("revenue_targets", workspaceId);
+  const contactsTable   = useSupabaseTable("contacts",        workspaceId, { orderBy: { column: "name", ascending: true } });
+  const dealsTable      = useSupabaseTable("deals",           workspaceId);
+  const activitiesTable = useSupabaseTable("activities",      workspaceId);
+  // Won CRM deal waiting for its MPO: the next new MPO matching its client/campaign gets linked to it.
+  const pendingDealLinkRef = useRef<any>(null);
 
   // ── Derived entity arrays (single source of truth: the table hook's data) ────
   // No redundant useState mirrors — useMemo transforms DB rows directly.
@@ -6425,6 +6429,22 @@ function App(){
       if(patch) rosTable.update(row.id,patch).catch(e=>console.error("RO schedule repair failed",e));
     });
   },[rosTable.data]);
+
+  // Link a newly created MPO back to the won deal that requested it (see openMpoFromDeal).
+  useEffect(()=>{
+    const pending=pendingDealLinkRef.current;
+    if(!pending) return;
+    if(Date.now()-pending.since>60*60*1000){ pendingDealLinkRef.current=null; return; }
+    const norm=v=>String(v||"").trim().toLowerCase();
+    const created=(mposTable.data||[]).find(r=>
+      !String(r.id).startsWith("__temp__") && !pending.knownIds.has(r.id) &&
+      (norm(r.client)===norm(pending.client) || norm(r.campaign)===norm(pending.campaign)));
+    if(!created) return;
+    pendingDealLinkRef.current=null;
+    dealsTable.update(pending.dealId,{mpo_id:created.id}).then(ok=>{
+      if(ok) toast("MPO linked to the won deal","success");
+    });
+  },[mposTable.data]);
 
   // ── Entity setters — write directly to Supabase; UI updates via useMemo ──────
   const setMpos        = makeDirectSetter(mposRef,        mposTable.insert,     mposTable.update,     mposTable.remove,     fromMpo,     workspaceId);
@@ -6471,6 +6491,7 @@ function App(){
   const [wizardOpen,setWizardOpen]=useState(false);
   const [page,setPage]=useState("dashboard");
   const [scheduleFocus,setScheduleFocus]=useState<any>(null);
+  const [crmFocus,setCrmFocus]=useState<any>(null);
   const [sOpen,setSOpen]=useState(false);
   const [notifOpen,setNotifOpen]=useState(false);
   const [searchOpen,setSearchOpen]=useState(false);
@@ -6626,6 +6647,34 @@ function App(){
   const readAllNotifs=()=>setNotifications(p=>p.map(n=>({...n,read:true})));
 
   const nav=id=>{setPage(id);setSOpen(false);};
+  const openCrmTab=(tab:string)=>{setCrmFocus({tab,ts:Date.now()});setPage("crm");setSOpen(false);};
+  const hasCrm=effectivePerms.includes("crm");
+  const canEditCrm=currentUser.role==="admin"||currentUser.role==="manager";
+  const clientById=new Map(clients.map(c=>[c.id,c]));
+  const dCcyApp=settings.defaultCurrency||"NGN";
+  const symApp=CURRENCIES[dCcyApp]?.symbol||"₦";
+  const convertToDefault=(amount,ccy)=>convertAmt(Number(amount)||0,ccy||"NGN",dCcyApp);
+  const crmDueCount=hasCrm?dueFollowUps((activitiesTable.data||[]).map(toActivity)).length:0;
+  const completeCrmActivity=async(id)=>{
+    const row=(activitiesTable.data||[]).find(r=>r.id===id);
+    const ok=await activitiesTable.update(id,{done_at:new Date().toISOString()});
+    if(!ok){toast("Could not update follow-up","error");return;}
+    addAudit("updated","Activity",id,`Completed follow-up "${row?.subject||""}"`,"workflow");
+    toast("Follow-up done");
+  };
+  const openMpoFromDeal=(deal:any,client:any)=>{
+    const isAgency=client?.type==="Agency";
+    const prefill={
+      agency:isAgency?client.name:"",
+      client:isAgency?(deal.brand||""):(deal.brand||client?.name||""),
+      campaign:deal.title||"",
+      currency:deal.currency||settings.defaultCurrency||"NGN",
+      month:(deal.expectedClose||"").slice(0,7),
+    };
+    pendingDealLinkRef.current={dealId:deal.id,client:prefill.client,campaign:prefill.campaign,since:Date.now(),knownIds:new Set((mposTable.data||[]).map(r=>r.id))};
+    setScheduleFocus({type:"new-mpo",id:deal.id,prefill,ts:Date.now()});setPage("mpo");setSOpen(false);
+  };
+  const openCrmProfile=(clientId:string)=>{setCrmFocus({clientId,ts:Date.now()});setPage("crm");setSOpen(false);};
   const openScheduleItem=(type:string,id:string,action="view")=>{if(!id)return;setScheduleFocus({type,id,action,ts:Date.now()});setPage("mpo");setSOpen(false);};
   const logout=()=>{signOut();setPage("dashboard");};
 
@@ -6752,15 +6801,16 @@ function App(){
           {page==="dashboard"&&currentUser.role!=="viewer"&&(
             <AIPanel mpos={mpos} receivables={receivables} payables={payables} clients={clients} toast={toast} currency={settings.defaultCurrency||"NGN"}/>
           )}
-          {page==="dashboard" &&<Dashboard mpos={mpos} ros={ros} clients={clients} receivables={lR} payables={lP} setPage={setPage} currency={settings.defaultCurrency||"NGN"} settings={settings} toast={toast} onOnboard={()=>setWizardOpen(true)} budgets={budgets} payables2={payables}/>}
+          {page==="dashboard" &&<Dashboard mpos={mpos} ros={ros} clients={clients} receivables={lR} payables={lP} setPage={setPage} currency={settings.defaultCurrency||"NGN"} settings={settings} toast={toast} onOnboard={()=>setWizardOpen(true)} budgets={budgets} payables2={payables} crmPanel={hasCrm&&<CrmDashboardCard dealRows={dealsTable.data} activityRows={activitiesTable.data} clientById={clientById} convert={convertToDefault} fmtMoney={n=>fmtK(n,symApp)} onOpenCrm={()=>openCrmTab("pipeline")}/>}/>}
           {page==="mpo"       &&<MPOPage mpos={mpos} setMpos={setMpos} ros={ros} setRos={setRos} clients={clients} toast={toast} user={currentUser} addAudit={addAudit} settings={settings} comments={comments} onAddComment={addComment} focusItem={scheduleFocus} onFocusConsumed={()=>setScheduleFocus(null)}/>}
-          {page==="clients"   &&<ClientsPage clients={clients} setClients={setClients} toast={toast} user={currentUser} addAudit={addAudit} onOnboard={()=>setWizardOpen(true)}/>}
+          {page==="clients"   &&<ClientsPage clients={clients} setClients={setClients} toast={toast} user={currentUser} addAudit={addAudit} onOnboard={()=>setWizardOpen(true)} onOpenProfile={openCrmProfile}/>}
+          {page==="crm"       &&<CRMPage clients={clients} contacts={contactsTable.data} contactsLoading={contactsTable.loading} contactsApi={contactsTable} deals={dealsTable.data} dealsApi={dealsTable} activities={activitiesTable.data} activitiesApi={activitiesTable} defaultCurrency={settings.defaultCurrency||"NGN"} onCreateMpo={openMpoFromDeal} onViewMpo={id=>openScheduleItem("mpo",id,"view")} mpos={mpos} receivables={lR} user={{...currentUser,permissions:effectivePerms}} toast={toast} addAudit={addAudit} focus={crmFocus} onFocusConsumed={()=>setCrmFocus(null)}/>}
           {page==="calendar"  &&<CalendarPage mpos={mpos} ros={ros} settings={settings}/>}
           {page==="finance"   &&<FinancePage receivables={receivables} setReceivables={setReceivables} payables={payables} setPayables={setPayables} mpos={mpos} clients={clients} toast={toast} user={currentUser} addAudit={addAudit} settings={settings} comments={comments} onAddComment={addComment}/>}
           {page==="budgets"         &&<BudgetsPage budgets={budgets} setBudgets={setBudgets} mpos={mpos} payables={payables} toast={toast} user={currentUser} addAudit={addAudit}/>}
-          {page==="revenue-target"  &&<RevenueTargetPage mpos={mpos} ros={ros} settings={settings} setSettings={setSettings} user={currentUser} revTargetsData={revTargetsTable.data as any[]} onSaveTarget={handleSaveRevTarget} onDeleteTarget={handleDeleteRevTarget}/>}
+          {page==="revenue-target"  &&<RevenueTargetPage mpos={mpos} ros={ros} settings={settings} setSettings={setSettings} user={currentUser} revTargetsData={revTargetsTable.data as any[]} onSaveTarget={handleSaveRevTarget} onDeleteTarget={handleDeleteRevTarget} renderPipeline={hasCrm?({year,target,booked,fm})=><PipelineOutlook dealRows={dealsTable.data} year={year} target={target} booked={booked} convert={convertToDefault} fmtMoney={fm}/>:undefined}/>}
           {page==="reports"         &&<ReportsPage mpos={mpos} receivables={receivables} payables={payables} ros={ros} clients={clients} settings={settings} setSettings={setSettings} onOpenScheduleItem={openScheduleItem} workspaceId={workspaceId} onRefreshMpos={mposTable.refresh} toast={toast}/>}
-          {page==="reminders" &&<RemindersPage receivables={receivables} payables={payables} mpos={mpos} user={currentUser} toast={toast}/>}
+          {page==="reminders" &&<RemindersPage receivables={receivables} payables={payables} mpos={mpos} user={currentUser} toast={toast} crmCount={crmDueCount} crmPanel={hasCrm&&<CrmFollowUps activityRows={activitiesTable.data} clientById={clientById} canEdit={canEditCrm} onOpen={openCrmProfile} onDone={completeCrmActivity}/>}/>}
           {page==="settings"  &&<SettingsPage settings={settings} setSettings={setSettings} user={currentUser} toast={toast} auditLog={auditLog}/>}
         </div>
       </div>

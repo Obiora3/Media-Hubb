@@ -4,9 +4,9 @@ import { supabase } from "@/lib/supabase";
 import type { Profile } from "@/types";
 
 const ROLE_PERMISSIONS: Record<Profile["role"], Profile["permissions"]> = {
-  admin: ["dashboard", "mpo", "clients", "finance", "budgets", "revenue-target", "reports", "calendar", "analytics", "reminders", "users", "audit", "invoice-wf", "settings", "dataviz", "feed", "production", "portal"],
-  manager: ["dashboard", "mpo", "clients", "finance", "budgets", "revenue-target", "reports", "calendar", "analytics", "reminders", "audit", "invoice-wf", "feed"],
-  viewer: ["dashboard", "mpo", "clients", "revenue-target", "calendar", "feed"],
+  admin: ["dashboard", "mpo", "clients", "crm", "finance", "budgets", "revenue-target", "reports", "calendar", "analytics", "reminders", "users", "audit", "invoice-wf", "settings", "dataviz", "feed", "production", "portal"],
+  manager: ["dashboard", "mpo", "clients", "crm", "finance", "budgets", "revenue-target", "reports", "calendar", "analytics", "reminders", "audit", "invoice-wf", "feed"],
+  viewer: ["dashboard", "mpo", "clients", "crm", "revenue-target", "calendar", "feed"],
   client: ["dashboard", "revenue-target"],
 };
 
