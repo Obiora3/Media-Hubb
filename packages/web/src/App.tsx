@@ -5,6 +5,10 @@ import { useSupabaseTable } from "@/hooks/useSupabaseTable"
 import { AuthScreen } from "@/components/auth/AuthScreen"
 import { SetPasswordScreen } from "@/components/auth/SetPasswordScreen"
 import { supabase } from "@/lib/supabase"
+import { Modal, FF, RoleGuard, SBadge } from "@/components/ui"
+import { CRMPage } from "@/components/crm/CRMPage"
+import { CrmDashboardCard, PipelineOutlook, CrmFollowUps, dueFollowUps } from "@/components/crm/Widgets"
+import { toActivity } from "@/components/crm/types"
 
 /* ═══ HELPERS ═══ */
 // App-wide decimal places for money display, kept in sync with settings.decimalPlaces
@@ -63,8 +67,6 @@ const fmtCcy = (amount, fromCcy="NGN", toCcy="NGN") => {
 };
 
 /* ═══ SHARED COMPONENTS ═══ */
-const BMAP={active:"badge-green",pending:"badge-amber",completed:"badge-blue",delayed:"badge-red",overdue:"badge-red",paid:"badge-green",partial:"badge-amber","on-track":"badge-green"};
-function SBadge({s}){return <span className={`badge ${BMAP[s]||"badge-gray"}`}>{s}</span>;}
 function WFBadge({s}){return <span className={`badge ${WF_COLORS[s]||"badge-gray"}`}>{WF_LABELS[s]||s}</span>;}
 const MPO_STATUS_OPTIONS=["pending","active","completed"];
 const MPO_STATUS_COLOR={pending:"#854F0B",active:"#3B6D11",completed:"#185FA5"};
@@ -110,22 +112,6 @@ function useToast(){
 }
 function Toasts({ts}){return <div className="toast-wrap" aria-live="polite">{ts.map(t=><div key={t.id} className={`toast toast-${t.type} ${t.v?"show":""}`}>{t.msg}</div>)}</div>;}
 
-function Modal({title,onClose,children,wide}){
-  useEffect(()=>{const h=e=>e.key==="Escape"&&onClose();document.addEventListener("keydown",h);return()=>document.removeEventListener("keydown",h);},[onClose]);
-  return(
-    <div className="modal-bg" role="dialog" aria-modal="true" onClick={e=>e.target===e.currentTarget&&onClose()}>
-      <div className="modal" style={wide?{maxWidth:680}:{}}>
-        <div className="modal-header"><span className="modal-title">{title}</span><button className="close-btn" onClick={onClose}>✕</button></div>
-        {children}
-      </div>
-    </div>
-  );
-}
-function FF({id,label,error,err,required,children,style}){const msg=error||err;return <div className="form-row" style={style}><label className="form-label" htmlFor={id}>{label}{required&&<span style={{color:"#e53e3e",marginLeft:2,fontWeight:700}}>*</span>}</label>{children}{msg&&<div className="form-error">{msg}</div>}</div>;}
-function RoleGuard({user,require,children}){
-  if(!user.permissions.includes(require)) return <div className="role-lock">🔒 Your role ({user.role}) does not have access to this section.</div>;
-  return children;
-}
 function Toggle({on,onToggle,label}){
   return(
     <div style={{display:"flex",alignItems:"center",gap:10}}>
@@ -767,7 +753,7 @@ const DEFAULT_SETTINGS={
 };
 
 /* ═══ DASHBOARD ═══ */
-const Dashboard = React.memo(function Dashboard({mpos,ros,clients,receivables,payables,setPage,settings,toast,onOnboard,budgets,payables2}){
+const Dashboard = React.memo(function Dashboard({mpos,ros,clients,receivables,payables,setPage,settings,toast,onOnboard,budgets,payables2,crmPanel}){
   const lR=receivables.map(r=>({...r,status:computeStatus(r)}));
   const lP=payables.map(p=>({...p,status:computeStatus(p)}));
   const dCcy=settings.defaultCurrency||"NGN";
@@ -854,6 +840,7 @@ const Dashboard = React.memo(function Dashboard({mpos,ros,clients,receivables,pa
         <SC label={`${curYear} RO Value`}       value={fmtK(yearRoVal,sym)}   sub={`Jan – Dec ${curYear}`} accent="#185FA5"/>
         <SC label={`${monthName} RO Value`}     value={fmtK(monthRoVal,sym)}  sub={`${monthKey}`} accent="#534AB7"/>
       </div>
+      {crmPanel}
       <div className="grid2">
         <div className="card"><div className="card-header"><span className="card-title">RO Status</span></div><DonutChart data={donutData} size={148}/></div>
         <div className="card"><div className="card-header"><span className="card-title">Monthly RO Value Trend</span></div><AreaChart data={monthly} height={148} color="#534AB7"/></div>
@@ -984,6 +971,29 @@ function getMpoScheduleRows(mpo:any={}){
     .map((row:any,index:number)=>normalizeMpoScheduleRow(row,primary,`extra-${index+1}`))
     .filter((row:any)=>row.spots>0||row.rate>0||row.month);
   return [primary,...extras];
+}
+
+// Each MPO schedule row covers one whole calendar month (row.start/row.end).
+// An MPO's top-level start/end only reflect the primary row's month, so — like
+// ROs — a multi-month MPO (via extraScheduleRows on other months) needs its
+// rows checked individually against a from/to filter rather than the MPO's
+// own start/end fields.
+function mpoScheduleRowInRange(row:any,from:string,to:string){
+  if(!from&&!to) return true;
+  const start=row.start||"";
+  const end=row.end||start;
+  if(from&&end&&end<from) return false;
+  if(to&&start&&start>to) return false;
+  return true;
+}
+
+function getMpoScheduleRowsInRange(mpo:any,from:string,to:string){
+  return getMpoScheduleRows(mpo).filter((row:any)=>mpoScheduleRowInRange(row,from,to));
+}
+
+function mpoHasScheduleActivityInRange(mpo:any,from:string,to:string){
+  if(!from&&!to) return true;
+  return getMpoScheduleRowsInRange(mpo,from,to).some((row:any)=>(Number(row.spots)||0)>0);
 }
 
 function calcMpoRowTotals(row:any,vatRate=0){
@@ -1271,6 +1281,13 @@ const MPOPage = React.memo(function MPOPage({mpos,setMpos,ros,setRos,clients,toa
         if(focusItem.action==="edit"&&canEdit){setEditRoId(ro.id);setShowRoForm(true);}
         else setSelRo(ro);
       }
+      consumed=true;
+    }
+    if(focusItem.type==="new-mpo"){
+      // Opened from a won CRM deal: start a new MPO prefilled with the deal's details.
+      setDocType("mpo");
+      if(canEdit){currentMpoDraftId.current=null;setMpoDraftSavedAt(null);setForm({...EMPO,currency:dCcy,...(focusItem.prefill||{})});setEid(null);setErrs({});setShowF(true);}
+      else toast("Your role cannot create MPOs","error");
       consumed=true;
     }
     if(focusItem.type==="mpo"){
@@ -1850,7 +1867,7 @@ function AgencyForm({initial,onSave,onClose}){
 
 /* ═══ CLIENTS ═══ */
 const ECLI={name:"",type:"Client",industry:"",contact:"",email:""};
-const ClientsPage = React.memo(function ClientsPage({clients,setClients,toast,user,addAudit,onOnboard}){
+const ClientsPage = React.memo(function ClientsPage({clients,setClients,toast,user,addAudit,onOnboard,onOpenProfile}){
   const [tab,setTab]=useState("all");const [search,setSearch]=useState("");
   const [showF,setShowF]=useState(false);const [eid,setEid]=useState(null);
   const [form,setForm]=useState(ECLI);const [errs,setErrs]=useState({});
@@ -1950,6 +1967,7 @@ const ClientsPage = React.memo(function ClientsPage({clients,setClients,toast,us
             </div>
             {canEdit&&(
               <div style={{display:"flex",gap:8,paddingTop:8,borderTop:"1px solid var(--border-c)"}}>
+                {onOpenProfile&&<button className="btn btn-sm" onClick={()=>{onOpenProfile(viewAgency.id);setViewAgency(null);}}>👥 CRM Profile</button>}
                 <button className="btn btn-sm btn-edit" onClick={()=>{setEditAgencyId(viewAgency.id);setShowAgencyForm(true);setViewAgency(null);}}>✎ Edit Agency</button>
                 <button className="btn btn-sm btn-ghost" style={{color:"#A32D2D"}} onClick={()=>{delAgency(viewAgency.id);setViewAgency(null);}}>Delete</button>
               </div>
@@ -2035,7 +2053,7 @@ const ClientsPage = React.memo(function ClientsPage({clients,setClients,toast,us
                   <td>{r.contact||r.contactPerson||"—"}</td>
                   <td style={{color:"var(--text2)",fontSize:12}}><a href={`mailto:${r.email}`} style={{color:"inherit"}}>{r.email}</a></td>
                   <td><SBadge s={r.status}/></td>
-                  <td><div className="action-row">{canEdit&&<><button className="btn btn-sm btn-edit" title="Edit partner" aria-label={`Edit ${r.name}`} onClick={()=>openEdit(r)}>✎ Edit</button><button className="btn btn-sm btn-ghost" style={{color:"#A32D2D"}} onClick={()=>del(r.id)}>✕</button></>}</div></td>
+                  <td><div className="action-row">{onOpenProfile&&<button className="btn btn-sm" title="Open CRM profile" aria-label={`Open CRM profile for ${r.name}`} onClick={()=>onOpenProfile(r.id)}>👥 Profile</button>}{canEdit&&<><button className="btn btn-sm btn-edit" title="Edit partner" aria-label={`Edit ${r.name}`} onClick={()=>openEdit(r)}>✎ Edit</button><button className="btn btn-sm btn-ghost" style={{color:"#A32D2D"}} onClick={()=>del(r.id)}>✕</button></>}</div></td>
                 </tr>
               ))}</tbody>
             </table></div>
@@ -2424,9 +2442,12 @@ function getMonthBounds(monthKey){
   return {start,end};
 }
 
-function calcRoTotals(ro, whtRate=0){
+function calcRoTotals(ro, whtRate=0, dateFilter:any=null){
   const gross=getRoScheduleRows(ro).reduce((total:number,row:any)=>
-    total+(row.schedule||[]).reduce((rowTotal:number,entry:any)=>rowTotal+(Number(entry.spots)||0)*readRoNumber(row.rate,readRoNumber(entry.rate,0)),0),0);
+    total+(row.schedule||[]).reduce((rowTotal:number,entry:any)=>{
+      if(dateFilter&&!dateFilter(String(entry.date||"")))return rowTotal;
+      return rowTotal+(Number(entry.spots)||0)*readRoNumber(row.rate,readRoNumber(entry.rate,0));
+    },0),0);
   const volumeDiscountPct=Number(ro.volumeDiscount)||0;
   const agencyCommissionPct=Number(ro.agencyCommission)||0;
   const volumeDiscountAmount=gross*(volumeDiscountPct/100);
@@ -2660,9 +2681,18 @@ function getRoVisibleScheduleRows(ro:any){
   );
 }
 
-function sumRoScheduleSpots(ro:any){
+function sumRoScheduleSpots(ro:any,dateFilter:any=null){
   return getRoScheduleRows(ro).reduce((total:number,row:any)=>
-    total+(row.schedule||[]).reduce((rowTotal:number,entry:any)=>rowTotal+readRoNumber(entry.spots,0),0),0);
+    total+(row.schedule||[]).reduce((rowTotal:number,entry:any)=>{
+      if(dateFilter&&!dateFilter(String(entry.date||"")))return rowTotal;
+      return rowTotal+readRoNumber(entry.spots,0);
+    },0),0);
+}
+
+function roHasScheduleActivityInRange(ro:any,dateFilter:any){
+  if(!dateFilter)return true;
+  return getRoScheduleRows(ro).some((row:any)=>(row.schedule||[]).some((entry:any)=>
+    (Number(entry.spots)||0)>0&&dateFilter(String(entry.date||""))));
 }
 
 function countRoActiveScheduleDays(ro:any){
@@ -3566,7 +3596,7 @@ const FinancePage = React.memo(function FinancePage({receivables,setReceivables,
 });
 
 /* ═══ REVENUE TARGET PAGE ═══ */
-const RevenueTargetPage = React.memo(function RevenueTargetPage({mpos,ros=[],settings,setSettings,user,revTargetsData=[],onSaveTarget,onDeleteTarget}:{mpos:any[],ros?:any[],settings:any,setSettings:any,user:any,revTargetsData:any[],onSaveTarget:(adv:string,amt:number,yr:number)=>Promise<void>,onDeleteTarget:(adv:string,yr:number)=>Promise<void>}){
+const RevenueTargetPage = React.memo(function RevenueTargetPage({mpos,ros=[],settings,setSettings,user,revTargetsData=[],onSaveTarget,onDeleteTarget,renderPipeline}:{renderPipeline?:(a:{year:number,target:number,booked:number,fm:(v:number)=>string})=>any,mpos:any[],ros?:any[],settings:any,setSettings:any,user:any,revTargetsData:any[],onSaveTarget:(adv:string,amt:number,yr:number)=>Promise<void>,onDeleteTarget:(adv:string,yr:number)=>Promise<void>}){
   const canEdit=user?.role==="admin"||user?.role==="manager";
   const now=new Date();
   const todayLocal=`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}-${String(now.getDate()).padStart(2,"0")}`;
@@ -3989,6 +4019,8 @@ const RevenueTargetPage = React.memo(function RevenueTargetPage({mpos,ros=[],set
         {metricRow("  - EOQ Q1 Gap",gapSpan(q1Gap))}
       </div>
 
+      {renderPipeline?.({year:revYear,target:totalTarget,booked:totalBooked,fm})}
+
       {/* Advertiser breakdown table */}
       <div className="card" style={{padding:0,overflow:"auto"}}>
         <table style={{width:"100%",borderCollapse:"collapse",fontSize:12}}>
@@ -4243,13 +4275,22 @@ const ReportsPage = React.memo(function ReportsPage({mpos,receivables,payables,r
       <span style={{fontWeight:600,textAlign:"right"}}>{value||"—"}</span>
     </div>
   );
-  const fM=mpos.filter(m=>(!from||m.start>=from)&&(!to||m.end<=to));
+  // fM/getMpoReportValueInRange respect the from/to period filter — used by the
+  // By Client, By Agency and By Channel tabs. The Summary tab intentionally
+  // shows all-time totals and computes its own unfiltered figures below.
+  const fM=mpos.filter(m=>mpoHasScheduleActivityInRange(m,from,to));
+  const getMpoReportValueInRange=(m:any)=>{
+    const rows=getMpoScheduleRowsInRange(m,from,to);
+    const totals=calcMpoTotals(rows,m.vatRate||taxRate);
+    if(!from&&!to) return convertAmt(totals.total>0?totals.total:(Number(m.amount)||0),m.currency||"NGN",dCcy);
+    return convertAmt(totals.total,m.currency||"NGN",dCcy);
+  };
   const lR=receivables.map(r=>({...r,status:computeStatus(r)})).filter(r=>(!from||r.due>=from)&&(!to||r.due<=to));
   const lP=payables.map(p=>({...p,status:computeStatus(p)})).filter(p=>(!from||p.due>=from)&&(!to||p.due<=to));
   const tB=lR.reduce((a,r)=>a+convertAmt(r.amount,r.currency||"NGN",dCcy),0);
   const tPd=lR.reduce((a,r)=>a+convertAmt(r.paid,r.currency||"NGN",dCcy),0);
   const cPct=tB>0?Math.round(tPd/tB*100):0;
-  const cSpend=Object.values(fM.reduce((acc,m)=>{const k=m.client||"Unassigned";acc[k]=acc[k]||{name:k,amount:0};acc[k].amount+=convertAmt(m.amount,m.currency||"NGN",dCcy);return acc;},{})).sort((a,b)=>b.amount-a.amount);
+  const cSpend=Object.values(fM.reduce((acc,m)=>{const k=m.client||"Unassigned";acc[k]=acc[k]||{name:k,amount:0};acc[k].amount+=getMpoReportValueInRange(m);return acc;},{})).sort((a,b)=>b.amount-a.amount);
   const sDist=[{label:"Active",value:fM.filter(m=>m.status==="active").length,color:"#3B6D11"},{label:"Pending",value:fM.filter(m=>m.status==="pending").length,color:"#854F0B"},{label:"Completed",value:fM.filter(m=>m.status==="completed").length,color:"#185FA5"}].filter(d=>d.value>0);
   const rDonut=[{label:"Collected",value:tPd,color:"#3B6D11"},{label:"Outstanding",value:Math.max(0,tB-tPd),color:"#A32D2D"}].filter(d=>d.value>0);
   const reportColors=["#534AB7","#185FA5","#3B6D11","#854F0B","#D85A30","#2F6F73"];
@@ -4258,27 +4299,32 @@ const ReportsPage = React.memo(function ReportsPage({mpos,receivables,payables,r
     const registeredAgency=(clients||[]).find((c:any)=>c.type==="Agency"&&(c.brands||[]).some((b:any)=>b.name===clientName));
     return registeredAgency?.name||fallback||agencyName;
   };
-  const reportRos=(ros||[]).filter((ro:any)=>(!from||ro.start>=from)&&(!to||ro.end<=to));
+  const reportDateFilter=useMemo(()=>(from||to)?(date:string)=>(!from||date>=from)&&(!to||date<=to):null,[from,to]);
+  const reportRos=(ros||[]).filter((ro:any)=>roHasScheduleActivityInRange(ro,reportDateFilter));
   const getMpoReportValue=(m:any)=>{
     const totals=calcMpoTotals(getMpoScheduleRows(m),m.vatRate||taxRate);
     return convertAmt(totals.total>0?totals.total:(Number(m.amount)||0),m.currency||"NGN",dCcy);
   };
 
   // ── Media Buy rows (one row per RO) ──────────────────────────────────────────
+  // from/to are day-level and a single RO's schedule can span multiple calendar
+  // months (extra schedule rows each carry their own month), so ro.start/ro.end
+  // — which only reflect the RO's primary month — can't be used to decide
+  // inclusion or to size the totals. Filter/sum by the actual per-day schedule
+  // entries instead, so a Jan-Sep filter only counts the Jan-Sep portion.
   const mbRows=useMemo(()=>{
     return (ros||[]).filter(ro=>{
       if(mbClient&&ro.client!==mbClient) return false;
       if(mbMpo&&ro.mpoId!==mbMpo) return false;
       if(mbMonth&&(ro.campaignMonth||ro.start?.slice(0,7))!==mbMonth) return false;
-      if(from&&ro.start<from) return false;
-      if(to&&ro.end>to) return false;
+      if(!roHasScheduleActivityInRange(ro,reportDateFilter)) return false;
       return true;
     }).map(ro=>{
       const mpo=mpos.find(m=>m.id===ro.mpoId)||null;
       if(mbAgency&&(mpo?.agency||"")!==mbAgency) return null;
-      const totalSpots=sumRoScheduleSpots(ro);
+      const totalSpots=sumRoScheduleSpots(ro,reportDateFilter);
       // Use calcRoTotals for all amounts — consistent with the RO detail view and PDF
-      const rTotals=calcRoTotals(ro,whtRate);
+      const rTotals=calcRoTotals(ro,whtRate,reportDateFilter);
       const {gross,netTotal,amountPayable}=rTotals;
       const vatMult=1+(taxRate/100);
       // Base VAT on netTotal (after vol discount + agency comm) — not raw gross
@@ -4290,7 +4336,7 @@ const ReportsPage = React.memo(function ReportsPage({mpos,receivables,payables,r
       const agencyForRo=resolveClientAgency(ro.client,mpo?.agency||agencyName);
       return {ro,mpo,totalSpots,gross,roAmtLessVat,roAmtInclVat,mpoAmtInclVat,netAfterWht:amountPayable,monthLabel,agencyForRo};
     }).filter(Boolean);
-  },[ros,mpos,clients,mbClient,mbMpo,mbMonth,mbAgency,from,to,whtRate,taxRate,agencyName]);
+  },[ros,mpos,clients,mbClient,mbMpo,mbMonth,mbAgency,reportDateFilter,whtRate,taxRate,agencyName]);
 
   const mbClients=[...new Set((ros||[]).map(r=>r.client))].sort();
   const mbMpos=[...new Set((ros||[]).filter(r=>r.mpoId).map(r=>r.mpoId))].sort();
@@ -4303,9 +4349,9 @@ const ReportsPage = React.memo(function ReportsPage({mpos,receivables,payables,r
     };
     fM.forEach((m:any)=>{
       const row=rowFor(m.client);
-      const schedules=getMpoScheduleRows(m);
+      const schedules=getMpoScheduleRowsInRange(m,from,to);
       const totals=calcMpoTotals(schedules,m.vatRate||taxRate);
-      row.mpoValue+=getMpoReportValue(m);
+      row.mpoValue+=getMpoReportValueInRange(m);
       row.mpoCount+=1;
       row.mpoSpots+=totals.spots;
       if(m.campaign) row.campaigns.add(m.campaign);
@@ -4315,9 +4361,9 @@ const ReportsPage = React.memo(function ReportsPage({mpos,receivables,payables,r
     reportRos.forEach((ro:any)=>{
       const row=rowFor(ro.client);
       const mpo=mpos.find((m:any)=>m.id===ro.mpoId);
-      row.roValue+=convertAmt(calcRoTotals(ro,whtRate).amountPayable,ro.currency||"NGN",dCcy);
+      row.roValue+=convertAmt(calcRoTotals(ro,whtRate,reportDateFilter).amountPayable,ro.currency||"NGN",dCcy);
       row.roCount+=1;
-      row.roSpots+=sumRoScheduleSpots(ro);
+      row.roSpots+=sumRoScheduleSpots(ro,reportDateFilter);
       if(ro.campaign) row.campaigns.add(ro.campaign);
       if(ro.vendor) row.vendors.add(ro.vendor);
       row.agencies.add(resolveClientAgency(ro.client,mpo?.agency));
@@ -4339,9 +4385,9 @@ const ReportsPage = React.memo(function ReportsPage({mpos,receivables,payables,r
     };
     fM.forEach((m:any)=>{
       const row=rowFor(resolveClientAgency(m.client,m.agency));
-      const schedules=getMpoScheduleRows(m);
+      const schedules=getMpoScheduleRowsInRange(m,from,to);
       const totals=calcMpoTotals(schedules,m.vatRate||taxRate);
-      row.mpoValue+=getMpoReportValue(m);
+      row.mpoValue+=getMpoReportValueInRange(m);
       row.mpoCount+=1;
       row.spots+=totals.spots;
       if(m.client) row.clients.add(m.client);
@@ -4351,9 +4397,9 @@ const ReportsPage = React.memo(function ReportsPage({mpos,receivables,payables,r
     reportRos.forEach((ro:any)=>{
       const mpo=mpos.find((m:any)=>m.id===ro.mpoId);
       const row=rowFor(resolveClientAgency(ro.client,mpo?.agency));
-      row.roValue+=convertAmt(calcRoTotals(ro,whtRate).amountPayable,ro.currency||"NGN",dCcy);
+      row.roValue+=convertAmt(calcRoTotals(ro,whtRate,reportDateFilter).amountPayable,ro.currency||"NGN",dCcy);
       row.roCount+=1;
-      row.spots+=sumRoScheduleSpots(ro);
+      row.spots+=sumRoScheduleSpots(ro,reportDateFilter);
       if(ro.client) row.clients.add(ro.client);
       if(ro.campaign) row.campaigns.add(ro.campaign);
       if(ro.vendor) row.vendors.add(ro.vendor);
@@ -4981,7 +5027,7 @@ const ReportsPage = React.memo(function ReportsPage({mpos,receivables,payables,r
           </div>
         );
       })()}
-      {tab==="by-channel"&&(()=>{const channelRows=Object.values(fM.reduce((acc:any,m:any)=>{const ch=m.channel||"Other";if(!acc[ch])acc[ch]={label:ch,value:0};acc[ch].value+=getMpoReportValue(m);return acc;},{})).sort((a:any,b:any)=>b.value-a.value);return <div className="card"><div className="card-header"><span className="card-title">Spend by Channel</span></div>{channelRows.length===0?<p style={{color:"var(--text3)",textAlign:"center",padding:20}}>No channel data</p>:<BarChart data={channelRows} height={180} colors={reportColors}/>}</div>;})()}
+      {tab==="by-channel"&&(()=>{const channelRows=Object.values(fM.reduce((acc:any,m:any)=>{const ch=m.channel||"Other";if(!acc[ch])acc[ch]={label:ch,value:0};acc[ch].value+=getMpoReportValueInRange(m);return acc;},{})).sort((a:any,b:any)=>b.value-a.value);return <div className="card"><div className="card-header"><span className="card-title">Spend by Channel</span></div>{channelRows.length===0?<p style={{color:"var(--text3)",textAlign:"center",padding:20}}>No channel data</p>:<BarChart data={channelRows} height={180} colors={reportColors}/>}</div>;})()}
       {tab==="cash-flow"&&(<div className="grid2">
         <div className="card"><div className="card-header"><span className="card-title">Rec vs Pay</span></div><BarChart data={[{label:"Billed",values:[tB,0]},{label:"Collected",values:[tPd,0]},{label:"Payable",values:[0,lP.reduce((a,p)=>a+convertAmt(p.amount,p.currency||"NGN",dCcy),0)]},{label:"Settled",values:[0,lP.reduce((a,p)=>a+convertAmt(p.paid,p.currency||"NGN",dCcy),0)]}]} height={175} colors={["#534AB7","#D85A30"]}/></div>
         <div className="card"><div className="card-header"><span className="card-title">Net Position ({sym})</span></div>
@@ -5289,8 +5335,8 @@ const ReportsPage = React.memo(function ReportsPage({mpos,receivables,payables,r
 });
 
 /* ═══ REMINDERS ═══ */
-const RemindersPage = React.memo(function RemindersPage({receivables,payables,mpos,user,toast}){return <RoleGuard user={user} require="reminders"><RemContent receivables={receivables} payables={payables} mpos={mpos} toast={toast}/></RoleGuard>;});
-function RemContent({receivables,payables,mpos,toast}){
+const RemindersPage = React.memo(function RemindersPage({receivables,payables,mpos,user,toast,crmPanel,crmCount=0}){return <RoleGuard user={user} require="reminders"><RemContent receivables={receivables} payables={payables} mpos={mpos} toast={toast} crmPanel={crmPanel} crmCount={crmCount}/></RoleGuard>;});
+function RemContent({receivables,payables,mpos,toast,crmPanel,crmCount=0}){
   const [sent,setSent]=useState({});
   const lR=receivables.map(r=>({...r,status:computeStatus(r)}));
   const lP=payables.map(p=>({...p,status:computeStatus(p)}));
@@ -5303,7 +5349,8 @@ function RemContent({receivables,payables,mpos,toast}){
         <div><div style={{fontWeight:500,marginBottom:2}}>Reminder Centre</div><div style={{fontSize:12,color:"var(--text3)"}}>{reminders.filter(r=>!sent[r.key]).length} pending</div></div>
         <div style={{display:"flex",gap:8}}><button className="btn" onClick={()=>setSent({})}>Clear log</button><button className="btn btn-primary" onClick={sendAll}>Send all pending</button></div>
       </div>
-      {reminders.length===0&&<div className="card" style={{textAlign:"center",padding:48,color:"var(--text3)"}}><div style={{fontSize:32,marginBottom:12}}>🎉</div><div style={{fontWeight:500}}>No reminders needed</div></div>}
+      {crmPanel}
+      {reminders.length===0&&crmCount===0&&<div className="card" style={{textAlign:"center",padding:48,color:"var(--text3)"}}><div style={{fontSize:32,marginBottom:12}}>🎉</div><div style={{fontWeight:500}}>No reminders needed</div></div>}
       {["overdue","upcoming"].map(urg=>{const items=reminders.filter(r=>r.urgency===urg);if(!items.length)return null;return(
         <div key={urg} className="card"><div className="card-header"><span className="card-title" style={{color:urg==="overdue"?"#A32D2D":"#854F0B"}}>{urg==="overdue"?"🔴 Overdue":"🟡 Due Soon"}</span></div>
           {items.map(r=><div key={r.key} style={{display:"flex",alignItems:"flex-start",gap:10,padding:"12px 0",borderBottom:"var(--border)",opacity:sent[r.key]?.5:1}}>
@@ -5345,9 +5392,9 @@ function AuditContent({auditLog}){
 
 /* ═══ USERS ═══ */
 const ROLE_PERMISSIONS={
-  admin:   ["dashboard","mpo","clients","finance","budgets","revenue-target","reports","calendar","reminders","users","audit","invoice-wf","settings","dataviz","feed","production","portal"],
-  manager: ["dashboard","mpo","clients","finance","budgets","revenue-target","reports","calendar","reminders","audit","invoice-wf","feed"],
-  viewer:  ["dashboard","mpo","clients","revenue-target","calendar","feed"],
+  admin:   ["dashboard","mpo","clients","crm","finance","budgets","revenue-target","reports","calendar","reminders","users","audit","invoice-wf","settings","dataviz","feed","production","portal"],
+  manager: ["dashboard","mpo","clients","crm","finance","budgets","revenue-target","reports","calendar","reminders","audit","invoice-wf","feed"],
+  viewer:  ["dashboard","mpo","clients","crm","revenue-target","calendar","feed"],
   client:  ["dashboard","revenue-target"],
 };
 
@@ -6128,6 +6175,7 @@ const NAV=[
   {id:"dashboard",      label:"Dashboard",      icon:"⬛", color:"#534AB7", section:"overview"},
   {id:"mpo",            label:"Scheduling",     icon:"📋", color:"#D85A30", section:"operations"},
   {id:"clients",        label:"Partners",       icon:"🤝", color:"#3B6D11", section:"operations"},
+  {id:"crm",            label:"CRM",            icon:"👥", color:"#0E7C7B", section:"operations"},
   {id:"calendar",       label:"Calendar",       icon:"🗓️", color:"#185FA5", section:"operations"},
   {id:"finance",        label:"Finance",        icon:"💰", color:"#854F0B", section:"finance"},
   {id:"budgets",        label:"Budgets",        icon:"📊", color:"#3B6D11", section:"finance"},
@@ -6137,7 +6185,7 @@ const NAV=[
   {id:"settings",       label:"Settings",       icon:"⚙️", color:"#666",    section:"tools"},
 ];
 const SECTIONS={overview:"Overview",operations:"Operations",finance:"Finance",tools:"Tools"};
-const PTITLES={dashboard:"Dashboard",mpo:"Media Scheduling",clients:"Clients & Vendors",calendar:"Campaign Calendar",finance:"Finance",budgets:"Budget Management","revenue-target":"Revenue Target",reports:"Reports",reminders:"Reminders",settings:"Settings",};
+const PTITLES={dashboard:"Dashboard",mpo:"Media Scheduling",clients:"Clients & Vendors",crm:"CRM",calendar:"Campaign Calendar",finance:"Finance",budgets:"Budget Management","revenue-target":"Revenue Target",reports:"Reports",reminders:"Reminders",settings:"Settings",};
 const MOBILE_NAV=[{id:"dashboard",label:"Home",icon:"■"},{id:"mpo",label:"MPOs",icon:"◈"},{id:"budgets",label:"Budgets",icon:"◐"},{id:"finance",label:"Finance",icon:"◎"},{id:"settings",label:"Settings",icon:"⚙"}];
 
 // ── Column transform helpers ─────────────────────────────────────────────────
@@ -6343,6 +6391,11 @@ function App(){
   const notifTable      = useSupabaseTable("notifications",   workspaceId);
   const rosTable        = useSupabaseTable("ros",             workspaceId);
   const revTargetsTable = useSupabaseTable("revenue_targets", workspaceId);
+  const contactsTable   = useSupabaseTable("contacts",        workspaceId, { orderBy: { column: "name", ascending: true } });
+  const dealsTable      = useSupabaseTable("deals",           workspaceId);
+  const activitiesTable = useSupabaseTable("activities",      workspaceId);
+  // Won CRM deal waiting for its MPO: the next new MPO matching its client/campaign gets linked to it.
+  const pendingDealLinkRef = useRef<any>(null);
 
   // ── Derived entity arrays (single source of truth: the table hook's data) ────
   // No redundant useState mirrors — useMemo transforms DB rows directly.
@@ -6376,6 +6429,22 @@ function App(){
       if(patch) rosTable.update(row.id,patch).catch(e=>console.error("RO schedule repair failed",e));
     });
   },[rosTable.data]);
+
+  // Link a newly created MPO back to the won deal that requested it (see openMpoFromDeal).
+  useEffect(()=>{
+    const pending=pendingDealLinkRef.current;
+    if(!pending) return;
+    if(Date.now()-pending.since>60*60*1000){ pendingDealLinkRef.current=null; return; }
+    const norm=v=>String(v||"").trim().toLowerCase();
+    const created=(mposTable.data||[]).find(r=>
+      !String(r.id).startsWith("__temp__") && !pending.knownIds.has(r.id) &&
+      (norm(r.client)===norm(pending.client) || norm(r.campaign)===norm(pending.campaign)));
+    if(!created) return;
+    pendingDealLinkRef.current=null;
+    dealsTable.update(pending.dealId,{mpo_id:created.id}).then(ok=>{
+      if(ok) toast("MPO linked to the won deal","success");
+    });
+  },[mposTable.data]);
 
   // ── Entity setters — write directly to Supabase; UI updates via useMemo ──────
   const setMpos        = makeDirectSetter(mposRef,        mposTable.insert,     mposTable.update,     mposTable.remove,     fromMpo,     workspaceId);
@@ -6422,6 +6491,7 @@ function App(){
   const [wizardOpen,setWizardOpen]=useState(false);
   const [page,setPage]=useState("dashboard");
   const [scheduleFocus,setScheduleFocus]=useState<any>(null);
+  const [crmFocus,setCrmFocus]=useState<any>(null);
   const [sOpen,setSOpen]=useState(false);
   const [notifOpen,setNotifOpen]=useState(false);
   const [searchOpen,setSearchOpen]=useState(false);
@@ -6577,6 +6647,34 @@ function App(){
   const readAllNotifs=()=>setNotifications(p=>p.map(n=>({...n,read:true})));
 
   const nav=id=>{setPage(id);setSOpen(false);};
+  const openCrmTab=(tab:string)=>{setCrmFocus({tab,ts:Date.now()});setPage("crm");setSOpen(false);};
+  const hasCrm=effectivePerms.includes("crm");
+  const canEditCrm=currentUser.role==="admin"||currentUser.role==="manager";
+  const clientById=new Map(clients.map(c=>[c.id,c]));
+  const dCcyApp=settings.defaultCurrency||"NGN";
+  const symApp=CURRENCIES[dCcyApp]?.symbol||"₦";
+  const convertToDefault=(amount,ccy)=>convertAmt(Number(amount)||0,ccy||"NGN",dCcyApp);
+  const crmDueCount=hasCrm?dueFollowUps((activitiesTable.data||[]).map(toActivity)).length:0;
+  const completeCrmActivity=async(id)=>{
+    const row=(activitiesTable.data||[]).find(r=>r.id===id);
+    const ok=await activitiesTable.update(id,{done_at:new Date().toISOString()});
+    if(!ok){toast("Could not update follow-up","error");return;}
+    addAudit("updated","Activity",id,`Completed follow-up "${row?.subject||""}"`,"workflow");
+    toast("Follow-up done");
+  };
+  const openMpoFromDeal=(deal:any,client:any)=>{
+    const isAgency=client?.type==="Agency";
+    const prefill={
+      agency:isAgency?client.name:"",
+      client:isAgency?(deal.brand||""):(deal.brand||client?.name||""),
+      campaign:deal.title||"",
+      currency:deal.currency||settings.defaultCurrency||"NGN",
+      month:(deal.expectedClose||"").slice(0,7),
+    };
+    pendingDealLinkRef.current={dealId:deal.id,client:prefill.client,campaign:prefill.campaign,since:Date.now(),knownIds:new Set((mposTable.data||[]).map(r=>r.id))};
+    setScheduleFocus({type:"new-mpo",id:deal.id,prefill,ts:Date.now()});setPage("mpo");setSOpen(false);
+  };
+  const openCrmProfile=(clientId:string)=>{setCrmFocus({clientId,ts:Date.now()});setPage("crm");setSOpen(false);};
   const openScheduleItem=(type:string,id:string,action="view")=>{if(!id)return;setScheduleFocus({type,id,action,ts:Date.now()});setPage("mpo");setSOpen(false);};
   const logout=()=>{signOut();setPage("dashboard");};
 
@@ -6703,15 +6801,16 @@ function App(){
           {page==="dashboard"&&currentUser.role!=="viewer"&&(
             <AIPanel mpos={mpos} receivables={receivables} payables={payables} clients={clients} toast={toast} currency={settings.defaultCurrency||"NGN"}/>
           )}
-          {page==="dashboard" &&<Dashboard mpos={mpos} ros={ros} clients={clients} receivables={lR} payables={lP} setPage={setPage} currency={settings.defaultCurrency||"NGN"} settings={settings} toast={toast} onOnboard={()=>setWizardOpen(true)} budgets={budgets} payables2={payables}/>}
+          {page==="dashboard" &&<Dashboard mpos={mpos} ros={ros} clients={clients} receivables={lR} payables={lP} setPage={setPage} currency={settings.defaultCurrency||"NGN"} settings={settings} toast={toast} onOnboard={()=>setWizardOpen(true)} budgets={budgets} payables2={payables} crmPanel={hasCrm&&<CrmDashboardCard dealRows={dealsTable.data} activityRows={activitiesTable.data} clientById={clientById} convert={convertToDefault} fmtMoney={n=>fmtK(n,symApp)} onOpenCrm={()=>openCrmTab("pipeline")}/>}/>}
           {page==="mpo"       &&<MPOPage mpos={mpos} setMpos={setMpos} ros={ros} setRos={setRos} clients={clients} toast={toast} user={currentUser} addAudit={addAudit} settings={settings} comments={comments} onAddComment={addComment} focusItem={scheduleFocus} onFocusConsumed={()=>setScheduleFocus(null)}/>}
-          {page==="clients"   &&<ClientsPage clients={clients} setClients={setClients} toast={toast} user={currentUser} addAudit={addAudit} onOnboard={()=>setWizardOpen(true)}/>}
+          {page==="clients"   &&<ClientsPage clients={clients} setClients={setClients} toast={toast} user={currentUser} addAudit={addAudit} onOnboard={()=>setWizardOpen(true)} onOpenProfile={openCrmProfile}/>}
+          {page==="crm"       &&<CRMPage clients={clients} contacts={contactsTable.data} contactsLoading={contactsTable.loading} contactsApi={contactsTable} deals={dealsTable.data} dealsApi={dealsTable} activities={activitiesTable.data} activitiesApi={activitiesTable} defaultCurrency={settings.defaultCurrency||"NGN"} onCreateMpo={openMpoFromDeal} onViewMpo={id=>openScheduleItem("mpo",id,"view")} mpos={mpos} receivables={lR} user={{...currentUser,permissions:effectivePerms}} toast={toast} addAudit={addAudit} focus={crmFocus} onFocusConsumed={()=>setCrmFocus(null)}/>}
           {page==="calendar"  &&<CalendarPage mpos={mpos} ros={ros} settings={settings}/>}
           {page==="finance"   &&<FinancePage receivables={receivables} setReceivables={setReceivables} payables={payables} setPayables={setPayables} mpos={mpos} clients={clients} toast={toast} user={currentUser} addAudit={addAudit} settings={settings} comments={comments} onAddComment={addComment}/>}
           {page==="budgets"         &&<BudgetsPage budgets={budgets} setBudgets={setBudgets} mpos={mpos} payables={payables} toast={toast} user={currentUser} addAudit={addAudit}/>}
-          {page==="revenue-target"  &&<RevenueTargetPage mpos={mpos} ros={ros} settings={settings} setSettings={setSettings} user={currentUser} revTargetsData={revTargetsTable.data as any[]} onSaveTarget={handleSaveRevTarget} onDeleteTarget={handleDeleteRevTarget}/>}
+          {page==="revenue-target"  &&<RevenueTargetPage mpos={mpos} ros={ros} settings={settings} setSettings={setSettings} user={currentUser} revTargetsData={revTargetsTable.data as any[]} onSaveTarget={handleSaveRevTarget} onDeleteTarget={handleDeleteRevTarget} renderPipeline={hasCrm?({year,target,booked,fm})=><PipelineOutlook dealRows={dealsTable.data} year={year} target={target} booked={booked} convert={convertToDefault} fmtMoney={fm}/>:undefined}/>}
           {page==="reports"         &&<ReportsPage mpos={mpos} receivables={receivables} payables={payables} ros={ros} clients={clients} settings={settings} setSettings={setSettings} onOpenScheduleItem={openScheduleItem} workspaceId={workspaceId} onRefreshMpos={mposTable.refresh} toast={toast}/>}
-          {page==="reminders" &&<RemindersPage receivables={receivables} payables={payables} mpos={mpos} user={currentUser} toast={toast}/>}
+          {page==="reminders" &&<RemindersPage receivables={receivables} payables={payables} mpos={mpos} user={currentUser} toast={toast} crmCount={crmDueCount} crmPanel={hasCrm&&<CrmFollowUps activityRows={activitiesTable.data} clientById={clientById} canEdit={canEditCrm} onOpen={openCrmProfile} onDone={completeCrmActivity}/>}/>}
           {page==="settings"  &&<SettingsPage settings={settings} setSettings={setSettings} user={currentUser} toast={toast} auditLog={auditLog}/>}
         </div>
       </div>
