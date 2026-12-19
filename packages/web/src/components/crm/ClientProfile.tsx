@@ -1,7 +1,7 @@
 import { useMemo, type CSSProperties, type ReactNode } from "react";
 import { SBadge } from "@/components/ui";
 import {
-  STAGE_COLOR, STAGE_LABEL, isOpen, matchNames, money, nameIn, sumByCurrency as byCurrency,
+  STAGE_COLOR, STAGE_LABEL, belongsTo, isOpen, matchNames, money, sumByCurrency as byCurrency,
   type Contact, type CrmClient, type CrmInvoice, type CrmMpo, type Deal,
 } from "./types";
 
@@ -31,12 +31,12 @@ export function ClientProfile({ client, contacts, deals, activityPanel, mpos, re
   const openDeals = deals.filter(isOpen);
   const names = useMemo(() => matchNames(client), [client]);
   const clientMpos = useMemo(
-    () => mpos.filter(m => nameIn(names, m.client) || nameIn(names, m.agency))
+    () => mpos.filter(m => belongsTo(client.id, names, m))
       .sort((a, b) => (b.start || "").localeCompare(a.start || "")),
-    [mpos, names]);
+    [mpos, names, client.id]);
   const clientInvoices = useMemo(
-    () => receivables.filter(r => nameIn(names, r.client)).sort((a, b) => (b.due || "").localeCompare(a.due || "")),
-    [receivables, names]);
+    () => receivables.filter(r => belongsTo(client.id, names, r)).sort((a, b) => (b.due || "").localeCompare(a.due || "")),
+    [receivables, names, client.id]);
 
   const mpoValue = byCurrency(clientMpos, m => Number(m.total || m.amount || 0), m => m.currency);
   const outstanding = byCurrency(clientInvoices, r => Math.max(0, Number(r.amount || 0) - Number(r.paid || 0)), r => r.currency);
@@ -174,7 +174,7 @@ export function ClientProfile({ client, contacts, deals, activityPanel, mpos, re
         </div>
       </div>
       <div style={{ fontSize: 11, color: "var(--text3)", marginTop: 8 }}>
-        MPOs and invoices are matched by partner or brand name.
+        MPOs and invoices are matched by their partner link, or by partner/brand name where not yet linked (see CRM → Data links).
       </div>
     </div>
   );

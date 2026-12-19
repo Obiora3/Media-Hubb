@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { FF, Modal } from "@/components/ui";
 import {
-  CURRENCY_CODES, STAGES, STAGE_LABEL, STAGE_PROB, matchNames, money, nameIn,
+  CURRENCY_CODES, STAGES, STAGE_LABEL, STAGE_PROB, belongsTo, matchNames, money,
   type Contact, type CrmClient, type CrmMpo, type DealInput, type Stage,
 } from "./types";
 
@@ -34,7 +34,7 @@ export function DealForm({ initial, isEdit, clients, contacts, mpos, defaultCurr
   const clientMpos = useMemo(() => {
     if (!client) return [];
     const names = matchNames(client);
-    return mpos.filter(m => nameIn(names, m.client) || nameIn(names, m.agency));
+    return mpos.filter(m => belongsTo(client.id, names, m));
   }, [client, mpos]);
 
   const setStage = (stage: Stage) => setForm(f => ({ ...f, stage, probability: STAGE_PROB[stage] }));

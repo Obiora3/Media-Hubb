@@ -6200,6 +6200,9 @@ const toClient = r => r ? ({
   website: r.website||"", brands: r.brands||[],
   workspace_id: r.workspace_id,
 }) : null;
+// client_id (migration 029) is read but never written by the mappers below: the
+// database triggers keep it in sync with the client/agency text, and manual links
+// are made from CRM → Data links.
 const fromClient = c => ({
   name: c.name, type: c.type, industry: c.industry||"",
   contact: c.contact||"", email: c.email||"", phone: c.phone||"",
@@ -6218,7 +6221,7 @@ const toMpo = r => r ? ({
   amount: r.amount, status: r.status, start: r.start_date, end: r.end_date,
   exec: r.exec_status, channel: r.channel, currency: r.currency,
   extraScheduleRows: r.extra_schedule_rows || [],
-  docs: r.docs || [], workspace_id: r.workspace_id,
+  docs: r.docs || [], workspace_id: r.workspace_id, clientId: r.client_id || "",
 }) : null;
 const fromMpo = m => ({
   client: m.client, vendor: m.vendor, campaign: m.campaign,
@@ -6236,7 +6239,7 @@ const fromMpo = m => ({
 const toInvoice = r => r ? ({
   id: r.id, client: r.client, mpo: r.mpo_ref, amount: r.amount, paid: r.paid,
   due: r.due_date, wfStatus: r.wf_status, currency: r.currency,
-  docs: r.docs || [], workspace_id: r.workspace_id,
+  docs: r.docs || [], workspace_id: r.workspace_id, clientId: r.client_id || "",
 }) : null;
 const fromInvoice = inv => ({
   client: inv.client, mpo_ref: inv.mpo, amount: inv.amount, paid: inv.paid,
@@ -6272,7 +6275,7 @@ const toAudit = r => r ? ({
 const toRo = r => {
   if(!r) return null;
   const ro={
-    id: r.id, mpoId: r.mpo_id||"", client: r.client, vendor: r.vendor,
+    id: r.id, mpoId: r.mpo_id||"", client: r.client, vendor: r.vendor, clientId: r.client_id||"",
     campaign: r.campaign, channel: r.channel||"TV",
     programme: r.programme||"", materialTitle: r.material_title||"", materialDuration: normalizeRoMaterialDuration(r.material_duration),
     campaignMonth: r.campaign_month || (r.start_date ? String(r.start_date).slice(0,7) : ""),
@@ -6438,7 +6441,7 @@ function App(){
     const norm=v=>String(v||"").trim().toLowerCase();
     const created=(mposTable.data||[]).find(r=>
       !String(r.id).startsWith("__temp__") && !pending.knownIds.has(r.id) &&
-      (norm(r.client)===norm(pending.client) || norm(r.campaign)===norm(pending.campaign)));
+      ((r.client_id && r.client_id===pending.clientId) || norm(r.client)===norm(pending.client) || norm(r.campaign)===norm(pending.campaign)));
     if(!created) return;
     pendingDealLinkRef.current=null;
     dealsTable.update(pending.dealId,{mpo_id:created.id}).then(ok=>{
@@ -6671,7 +6674,7 @@ function App(){
       currency:deal.currency||settings.defaultCurrency||"NGN",
       month:(deal.expectedClose||"").slice(0,7),
     };
-    pendingDealLinkRef.current={dealId:deal.id,client:prefill.client,campaign:prefill.campaign,since:Date.now(),knownIds:new Set((mposTable.data||[]).map(r=>r.id))};
+    pendingDealLinkRef.current={dealId:deal.id,clientId:deal.clientId,client:prefill.client,campaign:prefill.campaign,since:Date.now(),knownIds:new Set((mposTable.data||[]).map(r=>r.id))};
     setScheduleFocus({type:"new-mpo",id:deal.id,prefill,ts:Date.now()});setPage("mpo");setSOpen(false);
   };
   const openCrmProfile=(clientId:string)=>{setCrmFocus({clientId,ts:Date.now()});setPage("crm");setSOpen(false);};
@@ -6804,7 +6807,7 @@ function App(){
           {page==="dashboard" &&<Dashboard mpos={mpos} ros={ros} clients={clients} receivables={lR} payables={lP} setPage={setPage} currency={settings.defaultCurrency||"NGN"} settings={settings} toast={toast} onOnboard={()=>setWizardOpen(true)} budgets={budgets} payables2={payables} crmPanel={hasCrm&&<CrmDashboardCard dealRows={dealsTable.data} activityRows={activitiesTable.data} clientById={clientById} convert={convertToDefault} fmtMoney={n=>fmtK(n,symApp)} onOpenCrm={()=>openCrmTab("pipeline")}/>}/>}
           {page==="mpo"       &&<MPOPage mpos={mpos} setMpos={setMpos} ros={ros} setRos={setRos} clients={clients} toast={toast} user={currentUser} addAudit={addAudit} settings={settings} comments={comments} onAddComment={addComment} focusItem={scheduleFocus} onFocusConsumed={()=>setScheduleFocus(null)}/>}
           {page==="clients"   &&<ClientsPage clients={clients} setClients={setClients} toast={toast} user={currentUser} addAudit={addAudit} onOnboard={()=>setWizardOpen(true)} onOpenProfile={openCrmProfile}/>}
-          {page==="crm"       &&<CRMPage clients={clients} contacts={contactsTable.data} contactsLoading={contactsTable.loading} contactsApi={contactsTable} deals={dealsTable.data} dealsApi={dealsTable} activities={activitiesTable.data} activitiesApi={activitiesTable} defaultCurrency={settings.defaultCurrency||"NGN"} onCreateMpo={openMpoFromDeal} onViewMpo={id=>openScheduleItem("mpo",id,"view")} mpos={mpos} receivables={lR} user={{...currentUser,permissions:effectivePerms}} toast={toast} addAudit={addAudit} focus={crmFocus} onFocusConsumed={()=>setCrmFocus(null)}/>}
+          {page==="crm"       &&<CRMPage clients={clients} contacts={contactsTable.data} contactsLoading={contactsTable.loading} contactsApi={contactsTable} deals={dealsTable.data} dealsApi={dealsTable} activities={activitiesTable.data} activitiesApi={activitiesTable} linkRows={{mpos:mposTable.data,ros:rosTable.data,invoices:invoicesTable.data}} linkApis={{mpos:mposTable,ros:rosTable,invoices:invoicesTable}} defaultCurrency={settings.defaultCurrency||"NGN"} onCreateMpo={openMpoFromDeal} onViewMpo={id=>openScheduleItem("mpo",id,"view")} mpos={mpos} receivables={lR} user={{...currentUser,permissions:effectivePerms}} toast={toast} addAudit={addAudit} focus={crmFocus} onFocusConsumed={()=>setCrmFocus(null)}/>}
           {page==="calendar"  &&<CalendarPage mpos={mpos} ros={ros} settings={settings}/>}
           {page==="finance"   &&<FinancePage receivables={receivables} setReceivables={setReceivables} payables={payables} setPayables={setPayables} mpos={mpos} clients={clients} toast={toast} user={currentUser} addAudit={addAudit} settings={settings} comments={comments} onAddComment={addComment}/>}
           {page==="budgets"         &&<BudgetsPage budgets={budgets} setBudgets={setBudgets} mpos={mpos} payables={payables} toast={toast} user={currentUser} addAudit={addAudit}/>}

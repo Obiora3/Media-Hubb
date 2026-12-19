@@ -56,6 +56,8 @@ export interface CrmClient {
 
 export interface CrmMpo {
   id: string;
+  /** Linked partner (migration 029); "" when unlinked. */
+  clientId?: string;
   client?: string;
   agency?: string;
   campaign?: string;
@@ -69,6 +71,7 @@ export interface CrmMpo {
 
 export interface CrmInvoice {
   id: string;
+  clientId?: string;
   client?: string;
   mpo?: string;
   amount?: number;
@@ -185,6 +188,43 @@ export const matchNames = (c: CrmClient) =>
   new Set([c.name, ...(c.brands ?? []).map(b => b.name)].filter(Boolean).map(n => n.trim().toLowerCase()));
 
 export const nameIn = (names: Set<string>, v?: string) => !!v && names.has(v.trim().toLowerCase());
+
+/**
+ * Whether an MPO / invoice belongs to a partner: by its client_id when linked
+ * (migration 029), otherwise by name matching as before.
+ */
+export const belongsTo = (clientId: string, names: Set<string>, row: { clientId?: string; client?: string; agency?: string }) =>
+  row.clientId ? row.clientId === clientId : nameIn(names, row.client) || nameIn(names, row.agency);
+
+export type MatchReason = "agency" | "name" | "brand" | "ambiguous" | "no-match" | "empty" | "follows-mpo";
+
+/** Same as public.name_key (migration 030): lower-case letters and digits only. */
+export const nameKey = (v?: string) => (v ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/**
+ * Client-side mirror of public.match_client_id (migrations 029/030): candidate
+ * partners for a name, used to suggest links. One candidate = a confident match.
+ * Aliases live only in the database, so rows they match are already linked there.
+ */
+export function suggestClients(clients: CrmClient[], agency = "", client = ""): { ids: string[]; reason: MatchReason } {
+  const norm = nameKey;
+  const a = norm(agency), c = norm(client);
+  if (!a && !c) return { ids: [], reason: "empty" };
+  const pick = (ids: string[], reason: MatchReason) => ({ ids, reason: ids.length > 1 ? "ambiguous" as const : reason });
+  if (a) {
+    const ids = clients.filter(x => x.type === "Agency" && norm(x.name) === a).map(x => x.id);
+    if (ids.length) return pick(ids, "agency");
+  }
+  if (c) {
+    const byName = clients.filter(x => (x.type === "Client" || x.type === "Agency") && norm(x.name) === c).map(x => x.id);
+    if (byName.length) return pick(byName, "name");
+    // A row naming an agency we could not match is not linked to another agency by brand.
+    if (a) return { ids: [], reason: "no-match" };
+    const byBrand = clients.filter(x => x.type === "Agency" && (x.brands ?? []).some(b => norm(b.name) === c)).map(x => x.id);
+    if (byBrand.length) return pick(byBrand, "brand");
+  }
+  return { ids: [], reason: "no-match" };
+}
 
 // ── Activities (calls, meetings, emails, notes, tasks) ───────────────────────
 export const ACTIVITY_TYPES = ["call", "meeting", "email", "note", "task"] as const;

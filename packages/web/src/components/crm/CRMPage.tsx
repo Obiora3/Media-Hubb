@@ -6,6 +6,7 @@ import { DealForm } from "./DealForm";
 import { Pipeline } from "./Pipeline";
 import { ActivityForm } from "./ActivityForm";
 import { ActivityList } from "./ActivityList";
+import { LinkCheck } from "./LinkCheck";
 import {
   ACTIVITY_LABEL, STAGE_LABEL, STAGE_PROB, activityWhen, fromActivity, fromContact, fromDeal, isOverdue, isTodo, money,
   toActivity, toContact, toDeal,
@@ -13,7 +14,7 @@ import {
   type CrmUser, type DbRow, type Deal, type DealInput, type Stage, type TableApi, type ToastFn,
 } from "./types";
 
-export type CrmTab = "pipeline" | "activities" | "accounts" | "contacts";
+export type CrmTab = "pipeline" | "activities" | "accounts" | "contacts" | "links";
 type Tab = CrmTab;
 type ActivityFilter = "open" | "overdue" | "today" | "week" | "done" | "all";
 
@@ -26,6 +27,9 @@ interface Props {
   dealsApi: TableApi & { refresh?: () => void };
   activities: DbRow[];
   activitiesApi: TableApi & { refresh?: () => void };
+  /** Raw MPO / RO / invoice rows and their table APIs, for the Data links tab. */
+  linkRows: { mpos: DbRow[]; ros: DbRow[]; invoices: DbRow[] };
+  linkApis: { mpos: TableApi; ros: TableApi; invoices: TableApi };
   mpos: CrmMpo[];
   receivables: CrmInvoice[];
   user: CrmUser;
@@ -47,7 +51,7 @@ export function CRMPage(props: Props) {
 type DealFormState = { editing: Deal | null; initial: Partial<DealInput> };
 
 function CRMContent({
-  clients, contacts: contactRows, contactsLoading, contactsApi, deals: dealRows, dealsApi, activities: activityRows, activitiesApi,
+  clients, contacts: contactRows, contactsLoading, contactsApi, deals: dealRows, dealsApi, activities: activityRows, activitiesApi, linkRows, linkApis,
   mpos, receivables, user, defaultCurrency, toast, addAudit, focus, onFocusConsumed, onCreateMpo, onViewMpo,
 }: Props) {
   const [tab, setTab] = useState<Tab>("pipeline");
@@ -131,6 +135,9 @@ function CRMContent({
       : list.sort((a, b) => (a.dueAt || "9999").localeCompare(b.dueAt || "9999"));
   }, [activities, activityFilter, typeFilter, q, clientById, dealById]); // eslint-disable-line react-hooks/exhaustive-deps
   const overdueCount = useMemo(() => activities.filter(a => isOverdue(a)).length, [activities]);
+  // Records not yet linked to a partner by ID (only meaningful once migration 029 has run).
+  const unlinkedCount = useMemo(() => (["mpos", "ros", "invoices"] as const)
+    .reduce((n, k) => n + linkRows[k].filter(r => "client_id" in r && !r.client_id && !String(r.id).startsWith("__temp__")).length, 0), [linkRows]);
 
   // ── Contact mutations ─────────────────────────────────────────────────────
   /** Clears the primary flag on a company's other contacts so there is only ever one. */
@@ -351,16 +358,17 @@ function CRMContent({
 
   // ── List views ───────────────────────────────────────────────────────────
   const tabLabel: Record<Tab, string> = {
+    links: `Data links${unlinkedCount ? ` (${unlinkedCount})` : ""}`,
     pipeline: `Pipeline (${deals.length})`, activities: `Activities${overdueCount ? ` (${overdueCount} overdue)` : ""}`, accounts: `Accounts (${clients.length})`, contacts: `Contacts (${contacts.length})`,
   };
   return (
     <div>
       {modals}
       {errorNotice}
-      <div className="card" style={tab === "pipeline" ? { marginBottom: 16 } : undefined}>
-        <div className="card-header" style={tab === "pipeline" ? { marginBottom: 0 } : undefined}>
+      <div className="card" style={tab === "pipeline" || tab === "links" ? { marginBottom: 16 } : undefined}>
+        <div className="card-header" style={tab === "pipeline" || tab === "links" ? { marginBottom: 0 } : undefined}>
           <div className="tabs" style={{ marginBottom: 0 }}>
-            {(["pipeline", "activities", "accounts", "contacts"] as Tab[]).map(t => (
+            {(["pipeline", "activities", "accounts", "contacts", "links"] as Tab[]).map(t => (
               <button key={t} className={`tab ${tab === t ? "active" : ""}`} onClick={() => setTab(t)}>{tabLabel[t]}</button>
             ))}
           </div>
@@ -437,6 +445,10 @@ function CRMContent({
           </table></div>
         )}
       </div>
+
+      {tab === "links" && (
+        <LinkCheck rows={linkRows} apis={linkApis} clients={clients} canEdit={canEdit} toast={toast} addAudit={addAudit} />
+      )}
 
       {tab === "pipeline" && (
         <Pipeline deals={dealList} clientById={clientById} canEdit={canEdit} canCreateMpo={canCreateMpo}
